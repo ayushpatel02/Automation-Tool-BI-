@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import dataclass
 from pathlib import Path
 
 from app.schemas.generation import (
@@ -23,7 +24,7 @@ from app.schemas.generation import (
     ReportArtifacts,
     SemanticModelArtifacts,
 )
-from app.validation.pbir_validator import validate_report
+from app.validation.pbir_validator import _tmdl_identifier, validate_report
 
 _VALID_DATA_TYPES = {"string", "int64", "double", "decimal", "dateTime", "boolean", "binary"}
 _VALID_MODES = {"import", "directQuery", "dualMode", "push", "streaming"}
@@ -225,6 +226,123 @@ def lint_model(model: SemanticModelArtifacts) -> list[PreflightFinding]:
         findings += _lint_tmdl_text(
             "expressions.tmdl", model.expressions_tmdl, is_table=False
         )
+
+    # Model-wide rules, which a per-file lint cannot see.
+    findings += _lint_measure_names(model)
+    findings += _lint_relationship_forest(model)
+    return findings
+
+
+@dataclass(frozen=True)
+class _Relationship:
+    name: str
+    from_table: str
+    to_table: str
+    active: bool
+
+
+def _parse_relationships(tmdl: str) -> list[_Relationship]:
+    """Pull (name, fromTable, toTable, isActive) out of relationships.tmdl.
+
+    A relationship is active unless it says otherwise, matching TMDL's default.
+    """
+    rels: list[_Relationship] = []
+    name = ""
+    from_table = to_table = ""
+    active = True
+
+    def flush() -> None:
+        if name:
+            rels.append(_Relationship(name, from_table, to_table, active))
+
+    for line in tmdl.splitlines():
+        s = line.strip()
+        if s.startswith("relationship "):
+            flush()
+            name = _tmdl_identifier(s[len("relationship "):])
+            from_table = to_table = ""
+            active = True
+        elif s.startswith("fromColumn:"):
+            from_table = s.split(":", 1)[1].strip().split(".", 1)[0].strip().strip("'")
+        elif s.startswith("toColumn:"):
+            to_table = s.split(":", 1)[1].strip().split(".", 1)[0].strip().strip("'")
+        elif s.startswith("isActive:"):
+            active = s.split(":", 1)[1].strip().lower() not in {"false", "off", "no"}
+    flush()
+    return rels
+
+
+def _lint_measure_names(model: SemanticModelArtifacts) -> list[PreflightFinding]:
+    """Measure names must be unique across the WHOLE model, not per table.
+
+    This is an Analysis Services rule: the same measure name on two tables fails the
+    model load with an "already exists" error.
+    """
+    seen: dict[str, list[str]] = {}
+    for fname, content in model.tables.items():
+        table = fname.replace(".tmdl", "")
+        for line in content.splitlines():
+            s = line.strip()
+            if s.startswith("table "):
+                table = _tmdl_identifier(s[len("table "):])
+            elif s.startswith("measure "):
+                name = s[len("measure "):].split("=")[0].strip().strip("'")
+                if name:
+                    seen.setdefault(name, []).append(table)
+    findings: list[PreflightFinding] = []
+    for name, tables in seen.items():
+        if len(tables) > 1:
+            findings.append(
+                PreflightFinding(
+                    category="tmdl.measure_duplicate",
+                    message=(
+                        f"Measure {name!r} is defined on {len(tables)} tables "
+                        f"({', '.join(tables)}). Measure names must be unique across the "
+                        "whole model; Power BI fails to load it with 'already exists'."
+                    ),
+                    file="model",
+                    fix="llm",
+                )
+            )
+    return findings
+
+
+def _lint_relationship_forest(model: SemanticModelArtifacts) -> list[PreflightFinding]:
+    """Active relationships must form a forest — at most one active path per table pair.
+
+    A second active path between the same two tables fails the load with an ambiguous
+    path error. Redundant relationships stay usable via USERELATIONSHIP when marked
+    ``isActive: false``.
+    """
+    parent: dict[str, str] = {}
+
+    def find(x: str) -> str:
+        parent.setdefault(x, x)
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    findings: list[PreflightFinding] = []
+    for rel in _parse_relationships(model.relationships_tmdl):
+        if not rel.active or not rel.from_table or not rel.to_table:
+            continue
+        a, b = find(rel.from_table), find(rel.to_table)
+        if a == b:
+            findings.append(
+                PreflightFinding(
+                    category="tmdl.relationship_ambiguous",
+                    message=(
+                        f"Relationship {rel.name!r} adds a second active path between "
+                        f"{rel.from_table} and {rel.to_table}. Active relationships must "
+                        "form a forest; mark the redundant one 'isActive: false'."
+                    ),
+                    file="relationships.tmdl",
+                    fix="llm",
+                )
+            )
+        else:
+            parent[a] = b
     return findings
 
 

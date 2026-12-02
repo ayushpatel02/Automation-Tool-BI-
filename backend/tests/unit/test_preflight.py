@@ -195,3 +195,73 @@ def test_preflight_combines_all_layers(tmp_path, sample_model, valid_report):
     assert not [f for f in findings if f.severity == "error"], [
         f.message for f in findings
     ]
+
+
+# ── Model-wide TMDL rules (hard failures Power BI reports on load) ────────────
+
+def _table(name: str, measures: list[str]) -> str:
+    lines = [f"table {name}", "\tcolumn Amount", "\t\tdataType: decimal",
+             "\t\tsourceColumn: Amount"]
+    for m in measures:
+        lines.append(f"\tmeasure '{m}' = SUM({name}[Amount])")
+    lines += ["\tpartition p = m", "\t\tmode: import",
+              "\t\tsource = let x = 1 in x"]
+    return "\n".join(lines) + "\n"
+
+
+def test_lint_flags_measure_name_duplicated_across_tables():
+    """Measure names are unique per MODEL, not per table — duplicates fail the load."""
+    model = SemanticModelArtifacts(
+        model_tmdl="model M\n",
+        tables={"A.tmdl": _table("A", ["Total Margin"]),
+                "B.tmdl": _table("B", ["Total Margin"])},
+    )
+    findings = lint_model(model)
+    dupes = [f for f in findings if f.category == "tmdl.measure_duplicate"]
+    assert dupes, _categories(findings)
+    assert "Total Margin" in dupes[0].message
+
+
+def test_lint_allows_the_same_measure_name_once():
+    model = SemanticModelArtifacts(
+        model_tmdl="model M\n",
+        tables={"A.tmdl": _table("A", ["Total Margin"]),
+                "B.tmdl": _table("B", ["Total Cost"])},
+    )
+    assert "tmdl.measure_duplicate" not in _categories(lint_model(model))
+
+
+def _rel(name: str, frm: str, to: str, active: bool = True) -> str:
+    body = [f"relationship {name}", f"\tfromColumn: {frm}", f"\ttoColumn: {to}"]
+    if not active:
+        body.append("\tisActive: false")
+    return "\n".join(body) + "\n"
+
+
+def test_lint_flags_a_second_active_path_between_tables():
+    """Two active paths A-B-C-A is the 'ambiguous paths between tables' failure."""
+    model = SemanticModelArtifacts(
+        model_tmdl="model M\n",
+        tables={"A.tmdl": _table("A", []), "B.tmdl": _table("B", []),
+                "C.tmdl": _table("C", [])},
+        relationships_tmdl=(_rel("r1", "A.Amount", "B.Amount")
+                            + _rel("r2", "B.Amount", "C.Amount")
+                            + _rel("r3", "C.Amount", "A.Amount")),
+    )
+    findings = lint_model(model)
+    amb = [f for f in findings if f.category == "tmdl.relationship_ambiguous"]
+    assert amb, _categories(findings)
+    assert "r3" in amb[0].message
+
+
+def test_lint_accepts_a_forest_and_inactive_redundant_paths():
+    """A tree is fine, and a redundant edge marked isActive: false is fine."""
+    model = SemanticModelArtifacts(
+        model_tmdl="model M\n",
+        tables={"A.tmdl": _table("A", []), "B.tmdl": _table("B", []),
+                "C.tmdl": _table("C", [])},
+        relationships_tmdl=(_rel("r1", "A.Amount", "B.Amount")
+                            + _rel("r2", "B.Amount", "C.Amount")
+                            + _rel("r3", "C.Amount", "A.Amount", active=False)),
+    )
+    assert "tmdl.relationship_ambiguous" not in _categories(lint_model(model))
