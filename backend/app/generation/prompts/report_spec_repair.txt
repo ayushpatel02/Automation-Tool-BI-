@@ -1,0 +1,22 @@
+The report spec you produced has errors.
+
+ERRORS:
+{error_list}
+
+CURRENT SPEC (JSON):
+{current_content}
+
+Fix the listed errors. Depending on the error, the fix may be to ADD, CHANGE, or REMOVE
+content:
+- "unsupported visual type" → use one of the listed types, spelled exactly.
+- "has no role" → move that field to a role the chosen visual type accepts, or change the
+  visual type to one that has the role you need.
+- "requires field" → add a field under the named required role.
+- A field does not exist in the semantic model → correct the table/column/measure name, or
+  remove that field.
+- "kind" wrong → a measure must be "measure" and a column must be "column".
+- "missing" / "the report should include ..." → add the requested visual, choosing a type
+  whose roles fit the fields named.
+
+Keep every visual that is already correct — do not drop or restyle visuals no error
+mentions. Return the corrected spec in the SAME JSON shape as before, nothing else.
