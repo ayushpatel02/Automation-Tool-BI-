@@ -58,6 +58,18 @@ class ApiClient:
     def delete_api_key(self, provider: str) -> list[dict]:
         return self._request("DELETE", f"/auth/api-keys/{provider}")
 
+    # --- Fabric deployment credentials ---
+    def get_fabric_credentials(self) -> dict:
+        return self._get("/deploy/fabric")
+
+    def set_fabric_credentials(self, workspace_id: str, token: str) -> dict:
+        return self._request(
+            "PUT", "/deploy/fabric", {"workspace_id": workspace_id, "token": token}
+        )
+
+    def delete_fabric_credentials(self) -> dict:
+        return self._request("DELETE", "/deploy/fabric")
+
     # --- connectors ---
     def test_connector(self, config: dict) -> dict:
         return self._post("/connectors/test", config)

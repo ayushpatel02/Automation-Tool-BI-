@@ -247,3 +247,68 @@ async def test_diagnose_error_requires_text_or_image(client):
         json={"model_id": "gemini/gemini-3.5-flash", "error_text": ""},
     )
     assert r.status_code == 400
+
+
+async def _auth_headers(client, email: str) -> dict[str, str]:
+    await client.post("/auth/register", json={"email": email, "password": "password123"})
+    token = (
+        await client.post("/auth/login", json={"email": email, "password": "password123"})
+    ).json()["access_token"]
+    return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.mark.asyncio
+async def test_fabric_credentials_round_trip(client):
+    """Credentials save, report as configured, and the token is never returned."""
+    headers = await _auth_headers(client, "fab@b.com")
+
+    r = await client.get("/deploy/fabric", headers=headers)
+    assert r.status_code == 200
+    assert r.json() == {"configured": False, "workspace_id": None}
+
+    r = await client.put(
+        "/deploy/fabric", headers=headers,
+        json={"workspace_id": "ws-abc", "token": "secret-token-123"},
+    )
+    assert r.status_code == 200
+    assert r.json() == {"configured": True, "workspace_id": "ws-abc"}
+    assert "secret-token-123" not in r.text  # the token is never echoed back
+
+    r = await client.get("/deploy/fabric", headers=headers)
+    assert r.json()["configured"] is True
+
+    r = await client.delete("/deploy/fabric", headers=headers)
+    assert r.json() == {"configured": False, "workspace_id": None}
+
+
+@pytest.mark.asyncio
+async def test_fabric_credentials_require_both_fields(client):
+    headers = await _auth_headers(client, "fab2@b.com")
+    r = await client.put(
+        "/deploy/fabric", headers=headers,
+        json={"workspace_id": "ws", "token": "   "},
+    )
+    assert r.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_fabric_credentials_require_auth(client):
+    r = await client.get("/deploy/fabric")
+    assert r.status_code in (401, 403)
+
+
+@pytest.mark.asyncio
+async def test_fabric_credentials_do_not_disturb_llm_api_keys(client):
+    """Both live in one encrypted blob, so saving one must not clear the other."""
+    headers = await _auth_headers(client, "fab3@b.com")
+    await client.put("/auth/api-keys", headers=headers,
+                     json={"provider": "google", "api_key": "llm-key"})
+    await client.put("/deploy/fabric", headers=headers,
+                     json={"workspace_id": "ws-1", "token": "tok-1"})
+
+    keys = (await client.get("/auth/api-keys", headers=headers)).json()
+    assert any(s["provider"] == "google" and s["configured"] for s in keys)
+
+    await client.delete("/deploy/fabric", headers=headers)
+    keys = (await client.get("/auth/api-keys", headers=headers)).json()
+    assert any(s["provider"] == "google" and s["configured"] for s in keys)
