@@ -148,3 +148,22 @@ def test_visual_and_page_names_forced_to_match_folder(tmp_path, sample_model):
     )
     assert page_json["name"] == "pageA"     # folder name wins, not "WRONG_PAGE_NAME"
     assert visual_json["name"] == "visX"    # folder name wins, not "WRONG_VISUAL_NAME"
+
+
+def test_schema_cache_list_matches_what_the_assembler_emits():
+    """The schema cache must not drift from the $schema URLs we actually write.
+
+    Version drift between the two is what lets a generated report ship against a schema
+    nobody validated it with, so the fetch list is derived from the assembler constants.
+    """
+    from app.assembler import templates as tpl
+    from app.validation.fetch_schemas import _EMITTED_URLS, cache_name
+
+    assert set(_EMITTED_URLS) == {
+        tpl.VERSION_METADATA_SCHEMA, tpl.REPORT_SCHEMA, tpl.PAGES_METADATA_SCHEMA,
+        tpl.PAGE_SCHEMA, tpl.VISUAL_CONTAINER_SCHEMA,
+    }
+    # Cache filenames must match the {fileType}-{version}.json key the validator reads.
+    assert cache_name(tpl.PAGE_SCHEMA) == "page-2.1.0.json"
+    assert cache_name(tpl.VISUAL_CONTAINER_SCHEMA) == "visualContainer-2.13.0.json"
+    assert cache_name("https://example.com/not-a-schema") is None
