@@ -298,6 +298,35 @@ if session_id and not _in_progress:
                 except ApiError as exc:
                     st.error(str(exc))
 
+            # ── Publish to Fabric ─────────────────────────────────────────
+            st.divider()
+            try:
+                _fabric = client.get_fabric_credentials()
+            except ApiError:
+                _fabric = {"configured": False}
+
+            if not _fabric.get("configured"):
+                st.caption("🚀 Add Fabric credentials on the **Settings** page to publish "
+                           "this report straight to your workspace.")
+            else:
+                st.caption(f"🚀 Publishes to workspace `{_fabric.get('workspace_id')}`. "
+                           "Fabric validates the project, so this also confirms it is "
+                           "well-formed without opening Power BI Desktop.")
+                if st.button("🚀 Publish to Fabric", disabled=_in_progress,
+                             use_container_width=True):
+                    with st.spinner("Publishing… Fabric validates the definition, which "
+                                    "can take up to a minute."):
+                        try:
+                            result = client.deploy_to_fabric(session_id)
+                            st.success(
+                                "Published. Semantic model `"
+                                f"{result['semantic_model_id']}`, report "
+                                f"`{result['report_id']}`.",
+                                icon="✅",
+                            )
+                        except ApiError as exc:
+                            st.error(f"Fabric rejected the deployment: {exc}")
+
         with tab_preview:
             st.caption("Wireframe of the pages and visuals (structure only).")
             try:

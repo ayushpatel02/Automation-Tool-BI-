@@ -13,18 +13,21 @@ from sse_starlette.sse import EventSourceResponse
 
 from app.api.connectors import load_connector_config
 from app.api.deps import get_current_user
+from app.config import get_settings
 from app.connectors import get_connector
 from app.db import get_db
+from app.deploy.fabric import FabricError, deploy_pbip
 from app.models import GenerationSession, User
 from app.profiler import merge_profiles, profile_schema
 from app.schemas.connector import ConnectorConfig
+from app.schemas.deploy import FabricDeployResult
 from app.schemas.generation import (
     GenerateRequest,
     RefineRequest,
     ReportArtifacts,
     SessionResponse,
 )
-from app.services import events
+from app.services import events, fabric_credentials
 from app.services.generation_service import (
     revert_last,
     run_generation_task,
@@ -155,6 +158,46 @@ async def download(
         media_type="application/zip",
         filename=Path(session.download_path).name,
     )
+
+
+@router.post("/{session_id}/deploy", response_model=FabricDeployResult)
+async def deploy_to_fabric(
+    session_id: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> FabricDeployResult:
+    """Publish this session's generated project to the user's own Fabric workspace.
+
+    Deploys the folder that was actually assembled and zipped, since that is the one
+    carrying the embedded data; the artifacts stored on the session are the pre-embed
+    model. Runs inline rather than as a background task — FabricClient already polls the
+    service's long-running operation, so the caller gets the outcome directly.
+    """
+    session = await _owned_session(session_id, user, db)
+    creds = fabric_credentials.get_credentials(user)
+    if creds is None:
+        raise HTTPException(
+            status_code=400,
+            detail="No Fabric credentials on file — add them on the Settings page.",
+        )
+
+    project_name = (session.current_artifacts or {}).get("project_name")
+    if not project_name:
+        raise HTTPException(status_code=400, detail="Nothing generated to deploy yet")
+
+    project_root = get_settings().generated_dir / session.id / project_name
+    if not project_root.is_dir():
+        raise HTTPException(
+            status_code=404,
+            detail="The generated project is no longer on disk — regenerate it first.",
+        )
+
+    try:
+        ids = await deploy_pbip(creds, project_root, project_name)
+    except FabricError as exc:
+        # The service's own reason is actionable (bad token, invalid content, timeout).
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return FabricDeployResult(**ids)
 
 
 @router.post("/{session_id}/refine", response_model=SessionResponse, status_code=202)

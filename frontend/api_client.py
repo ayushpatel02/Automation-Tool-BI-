@@ -70,6 +70,10 @@ class ApiClient:
     def delete_fabric_credentials(self) -> dict:
         return self._request("DELETE", "/deploy/fabric")
 
+    def deploy_to_fabric(self, session_id: str) -> dict:
+        """Publish a generated report to the user's Fabric workspace (runs inline)."""
+        return self._request("POST", f"/sessions/{session_id}/deploy")
+
     # --- connectors ---
     def test_connector(self, config: dict) -> dict:
         return self._post("/connectors/test", config)

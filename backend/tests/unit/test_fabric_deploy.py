@@ -168,3 +168,36 @@ async def test_content_rejection_surfaces_the_service_message(tmp_path):
 async def test_deploy_rejects_a_folder_that_is_not_a_pbip(tmp_path):
     with pytest.raises(FabricError, match="does not look like an assembled"):
         await deploy_pbip(_CREDS, tmp_path, "Missing")
+
+
+@pytest.mark.asyncio
+async def test_deploys_a_real_assembled_pbip(tmp_path, sample_model, valid_report):
+    """The assembler's own output must be deployable as-is.
+
+    Pins the contract between assemble_pbip's folder layout and what deploy_pbip walks,
+    so a change to either cannot silently break deployment.
+    """
+    from app.assembler import assemble_pbip
+
+    root = assemble_pbip("R", sample_model, valid_report, tmp_path)
+    sent: dict[str, list[dict]] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        kind = request.url.path.rsplit("/", 1)[-1]
+        sent[kind] = json.loads(request.content)["definition"]["parts"]
+        return httpx.Response(201, json={"id": f"{kind}-id"})
+
+    async with _transport(handler) as client:
+        ids = await deploy_pbip(_CREDS, root, "R", client=client)
+
+    assert ids["report_id"] == "reports-id"
+    model_paths = {p["path"] for p in sent["semanticModels"]}
+    report_paths = {p["path"] for p in sent["reports"]}
+    # The files Power BI requires must all reach the service.
+    assert {"definition.pbism", "definition/model.tmdl"} <= model_paths
+    assert {"definition.pbir", "definition/report.json",
+            "definition/version.json"} <= report_paths
+    assert any(p.startswith("definition/pages/") for p in report_paths)
+    # And the posted pbir is the byConnection form, not the on-disk byPath one.
+    pbir = json.loads(_decode(sent["reports"], "definition.pbir"))
+    assert "byConnection" in pbir["datasetReference"]

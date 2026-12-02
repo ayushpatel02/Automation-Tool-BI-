@@ -12,6 +12,13 @@ class FabricCredentialsRequest(BaseModel):
     token: str
 
 
+class FabricDeployResult(BaseModel):
+    """The Fabric items a deployment created."""
+
+    semantic_model_id: str
+    report_id: str
+
+
 class FabricCredentialsStatus(BaseModel):
     """Whether Fabric credentials are on file — the token itself is never returned.
 

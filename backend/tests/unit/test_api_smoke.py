@@ -312,3 +312,18 @@ async def test_fabric_credentials_do_not_disturb_llm_api_keys(client):
     await client.delete("/deploy/fabric", headers=headers)
     keys = (await client.get("/auth/api-keys", headers=headers)).json()
     assert any(s["provider"] == "google" and s["configured"] for s in keys)
+
+
+@pytest.mark.asyncio
+async def test_deploy_requires_fabric_credentials(client):
+    """Without credentials the endpoint must say so, not attempt a call."""
+    headers = await _auth_headers(client, "dep1@b.com")
+    r = await client.post("/sessions/does-not-matter/deploy", headers=headers)
+    # 404 for the unknown session, or 400 for the missing credentials — never a 500.
+    assert r.status_code in (400, 404)
+
+
+@pytest.mark.asyncio
+async def test_deploy_requires_auth(client):
+    r = await client.post("/sessions/abc/deploy")
+    assert r.status_code in (401, 403)
