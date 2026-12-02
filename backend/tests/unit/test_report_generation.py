@@ -1,7 +1,8 @@
-"""PBIR generation: JSON-mode call, visual_json normalization, and cross-ref parsing.
+"""Report generation: the model emits a typed spec, code translates it to PBIR.
 
-Regression guard for two bugs:
-1. Gemini structured output returned empty visual_json (no visualType, no bindings).
+Regression guard for:
+1. A spec whose role does not belong to the chosen visualType (reports that open but
+   render empty) must be rejected and repaired, not translated.
 2. _semantic_index/semantic_model_summary failed to parse quoted TMDL table names
    with spaces (e.g. `table 'Stock Data'`), causing "References unknown table" errors.
 """
@@ -11,6 +12,7 @@ from __future__ import annotations
 import pytest
 
 from app.generation import report as report_gen
+from app.llm.router import LLMError
 from app.schemas.generation import SemanticModelArtifacts
 
 _VC = (
@@ -20,16 +22,18 @@ _VC = (
 
 
 class RecordingLLM:
-    """Records the kwargs passed to complete_json and returns a canned dict."""
+    """Records the kwargs passed to complete_json and returns canned dicts in order."""
 
-    def __init__(self, response: dict, *, supports_structured_output: bool = True):
+    def __init__(self, *responses: dict, supports_structured_output: bool = True):
         self.config = {"supports_structured_output": supports_structured_output}
-        self._response = response
+        self._responses = list(responses)
+        self.calls = 0
         self.last_kwargs: dict | None = None
 
     async def complete_json(self, messages, *, json_schema=None, **kwargs):
         self.last_kwargs = {"json_schema": json_schema, **kwargs}
-        return self._response
+        self.calls += 1
+        return self._responses[min(self.calls - 1, len(self._responses) - 1)]
 
 
 def _model() -> SemanticModelArtifacts:
@@ -41,99 +45,65 @@ def _model() -> SemanticModelArtifacts:
     return SemanticModelArtifacts(model_tmdl="model M\n", tables={"Sales.tmdl": table})
 
 
-def _well_formed_raw() -> dict:
-    return {
-        "report_json": {"$schema": "report"},
-        "pages": [{
-            "page_id": "P1",
-            "page_json": {"name": "P1"},
-            "visuals": [{
-                "visual_id": "v1",
-                "visual_json": {
-                    "$schema": _VC,
-                    "name": "v1",
-                    "visual": {
-                        "visualType": "barChart",
-                        "query": {"queryState": {"Y": {"projections": [{"field": {
-                            "Measure": {"Expression": {"SourceRef": {"Entity": "Sales"}},
-                                        "Property": "Total Sales"}}}]}}},
-                    },
-                },
-            }],
-        }],
-    }
+def _spec(role: str = "Y") -> dict:
+    """A minimal valid spec; pass a bogus role to make it invalid."""
+    return {"pages": [{"name": "Overview", "visuals": [{
+        "type": "barChart",
+        "title": "Sales by Region",
+        "fields": {
+            "Category": [{"table": "Sales", "name": "Region", "kind": "column"}],
+            role: [{"table": "Sales", "name": "Total Sales", "kind": "measure"}],
+        },
+    }]}]}
 
 
 @pytest.mark.asyncio
 async def test_generate_report_uses_json_mode_not_structured_output():
-    """The core bug fix: PBIR must NOT pass a json_schema even when the model supports it."""
-    llm = RecordingLLM(_well_formed_raw(), supports_structured_output=True)
+    """Structured output returns free-form objects empty, so the spec uses JSON mode."""
+    llm = RecordingLLM(_spec(), supports_structured_output=True)
     await report_gen.generate_report(llm, _model(), "a sales report")
     assert llm.last_kwargs is not None
-    assert llm.last_kwargs["json_schema"] is None, (
-        "PBIR generation must use JSON mode — structured output returns visual_json empty"
-    )
+    assert llm.last_kwargs["json_schema"] is None
 
 
-def test_normalize_moves_top_level_visual_type_under_visual():
-    vjson = {"name": "v1", "visualType": "card", "query": {"queryState": {}}}
-    out = report_gen._normalize_visual(vjson)
-    assert out["visual"]["visualType"] == "card"
-    assert "visualType" not in out  # moved, not duplicated
-    assert out["visual"]["query"] == {"queryState": {}}
-    assert "query" not in out
-    assert out["$schema"] == _VC  # injected
+@pytest.mark.asyncio
+async def test_generate_report_translates_spec_to_pbir():
+    llm = RecordingLLM(_spec())
+    report, raw, _ = await report_gen.generate_report(llm, _model(), "a sales report")
+    visual = report.pages[0]["visuals"][0]["visual_json"]
+    assert visual["visual"]["visualType"] == "barChart"
+    assert set(visual["visual"]["query"]["queryState"]) == {"Category", "Y"}
+    assert raw == _spec()  # the raw spec is returned for the repair loop
 
 
-def test_normalize_lifts_top_level_query_state():
-    vjson = {"visual": {"visualType": "lineChart"}, "queryState": {"Y": {"projections": []}}}
-    out = report_gen._normalize_visual(vjson)
-    assert out["visual"]["query"]["queryState"] == {"Y": {"projections": []}}
-    assert "queryState" not in out
+def test_parse_artifacts_rejects_a_role_the_visual_type_lacks():
+    """barChart has no 'Values' role — this must fail loudly, not translate."""
+    with pytest.raises(LLMError, match="invalid"):
+        report_gen.parse_artifacts(_spec(role="Values"))
 
 
-def test_normalize_leaves_well_formed_visual_intact():
-    good = {"$schema": _VC, "name": "v1",
-            "visual": {"visualType": "barChart", "query": {"queryState": {"Y": {}}}}}
-    out = report_gen._normalize_visual({**good, "visual": dict(good["visual"])})
-    assert out["visual"]["visualType"] == "barChart"
-    assert out["visual"]["query"] == {"queryState": {"Y": {}}}
+@pytest.mark.asyncio
+async def test_complete_spec_repairs_an_invalid_spec():
+    """An unusable spec is fed back as a repair prompt rather than aborting."""
+    llm = RecordingLLM(_spec(role="Values"), _spec())
+    report, _ = await report_gen.complete_spec(llm, [{"role": "user", "content": "x"}])
+    assert llm.calls == 2
+    assert report.pages[0]["visuals"]
 
 
-def test_normalize_adds_native_query_ref_and_drill_filter():
-    """Match real Power BI output: projections get nativeQueryRef; visual gets drill flag."""
-    vjson = {
-        "name": "v1",
-        "visual": {
-            "visualType": "card",
-            "query": {"queryState": {"Values": {"projections": [{"field": {
-                "Measure": {"Expression": {"SourceRef": {"Entity": "Sales"}},
-                            "Property": "Total Sales"}}}]}}},
-        },
-    }
-    out = report_gen._normalize_visual(vjson)
-    proj = out["visual"]["query"]["queryState"]["Values"]["projections"][0]
-    assert proj["nativeQueryRef"] == "Total Sales"
-    assert out["visual"]["drillFilterOtherVisuals"] is True
+@pytest.mark.asyncio
+async def test_complete_spec_gives_up_after_max_attempts():
+    llm = RecordingLLM(_spec(role="Values"))
+    with pytest.raises(LLMError):
+        await report_gen.complete_spec(llm, [{"role": "user", "content": "x"}],
+                                       max_attempts=2)
+    assert llm.calls == 2
 
 
-def test_parse_artifacts_normalizes_every_visual():
-    raw = {
-        "report_json": {},
-        "pages": [{
-            "page_id": "P1", "page_json": {"name": "P1"},
-            "visuals": [
-                {"visual_id": "a", "visual_json": {"visualType": "card"}},
-                {"visual_id": "b", "visual_json": {"visual": {"visualType": "slicer"}}},
-            ],
-        }],
-    }
-    report = report_gen.parse_artifacts(raw)
-    visuals = report.pages[0]["visuals"]
-    assert visuals[0]["visual_json"]["visual"]["visualType"] == "card"
-    assert visuals[1]["visual_json"]["visual"]["visualType"] == "slicer"
-    for v in visuals:
-        assert v["visual_json"]["$schema"] == _VC
+def test_visual_type_catalogue_names_roles_for_the_prompt():
+    cat = report_gen.visual_type_catalogue()
+    assert "barChart" in cat and "Category" in cat
+    assert "card" in cat and "Values" in cat
 
 
 # ── Cross-reference / quoted table name tests ────────────────────────────────

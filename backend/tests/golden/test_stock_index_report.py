@@ -28,12 +28,6 @@ from app.validation import validate_report, validate_semantic_model
 
 PROJECT = "GlobalStockIndexOverview"
 ENTITY = "StockIndex"
-VC_SCHEMA = (
-    "https://developer.microsoft.com/json-schemas/fabric/item/report/"
-    "definition/visualContainer/2.13.0/schema.json"
-)
-
-
 def _profile() -> SchemaProfile:
     decimals = ["Open", "High", "Low", "Close", "Adj Close", "CloseUSD"]
     cols = [ColumnProfile(name="Index", data_type="string", raw_type="text")]
@@ -94,47 +88,34 @@ def _raw_model() -> dict:
     }
 
 
-def _col(prop: str) -> dict:
-    return {"Column": {"Expression": {"SourceRef": {"Entity": ENTITY}}, "Property": prop}}
+def _spec() -> dict:
+    """The report the model would describe for this prompt, as a typed spec."""
+    def col(name: str) -> dict:
+        return {"table": ENTITY, "name": name, "kind": "column"}
 
+    def measure(name: str) -> dict:
+        return {"table": ENTITY, "name": name, "kind": "measure"}
 
-def _measure(prop: str) -> dict:
-    return {"Measure": {"Expression": {"SourceRef": {"Entity": ENTITY}}, "Property": prop}}
-
-
-def _vis(vid: str, vtype: str, query_state: dict | None = None) -> dict:
-    visual: dict = {"visualType": vtype}
-    if query_state is not None:
-        visual["query"] = {"queryState": query_state}
-    return {"visual_id": vid,
-            "visual_json": {"$schema": VC_SCHEMA, "name": vid, "visual": visual}}
-
-
-def _proj(field: dict) -> dict:
-    return {"projections": [{"field": field, "active": True}]}
-
-
-def _raw_report() -> dict:
-    visuals = [
-        _vis("title", "textbox"),
-        _vis("slicer_index", "slicer", {"Values": _proj(_col("Index"))}),
-        _vis("card_latest", "card", {"Values": _proj(_measure("Latest CloseUSD"))}),
-        _vis("card_high", "card", {"Values": _proj(_measure("Max CloseUSD"))}),
-        _vis("card_low", "card", {"Values": _proj(_measure("Min CloseUSD"))}),
-        _vis("line_trend", "lineChart",
-             {"Category": _proj(_col("Date")), "Y": _proj(_measure("Total CloseUSD"))}),
-        _vis("bar_avg", "barChart",
-             {"Category": _proj(_col("Index")), "Y": _proj(_measure("Average CloseUSD"))}),
-        _vis("table_detail", "tableEx", {"Values": {"projections": [
-            {"field": _col("Index")}, {"field": _col("Date")},
-            {"field": _col("Close")}, {"field": _col("Volume")}]}}),
-    ]
-    return {
-        "report_json": {"$schema": "report"},
-        "pages": [{"page_id": PROJECT,
-                   "page_json": {"name": PROJECT, "displayName": "Global Stock Index Overview"},
-                   "visuals": visuals}],
-    }
+    return {"pages": [{
+        "name": "Global Stock Index Overview",
+        "visuals": [
+            {"type": "slicer", "title": "Index",
+             "fields": {"Values": [col("Index")]}},
+            {"type": "card", "title": "Latest Close (USD)",
+             "fields": {"Values": [measure("Latest CloseUSD")]}},
+            {"type": "card", "title": "High",
+             "fields": {"Values": [measure("Max CloseUSD")]}},
+            {"type": "card", "title": "Low",
+             "fields": {"Values": [measure("Min CloseUSD")]}},
+            {"type": "lineChart", "title": "Close trend",
+             "fields": {"Category": [col("Date")], "Y": [measure("Total CloseUSD")]}},
+            {"type": "barChart", "title": "Average close by index",
+             "fields": {"Category": [col("Index")], "Y": [measure("Average CloseUSD")]}},
+            {"type": "tableEx", "title": "Detail",
+             "fields": {"Values": [col("Index"), col("Date"), col("Close"),
+                                   col("Volume")]}},
+        ],
+    }]}
 
 
 def test_stock_index_tmdl_faults_are_healed():
@@ -161,7 +142,7 @@ async def test_stock_index_model_validates():
 
 def test_stock_index_report_cross_references_resolve():
     model = model_gen.parse_artifacts(_raw_model())
-    report = report_gen.parse_artifacts(_raw_report())
+    report = report_gen.parse_artifacts(_spec())
     result = validate_report(report, model)
     assert result.valid, [e.message for e in result.errors]
     vtypes = [v["visual_json"]["visual"]["visualType"] for v in report.pages[0]["visuals"]]
@@ -171,7 +152,7 @@ def test_stock_index_report_cross_references_resolve():
 
 def test_stock_index_assembles_to_flat_pbip(tmp_path):
     model = model_gen.parse_artifacts(_raw_model())
-    report = report_gen.parse_artifacts(_raw_report())
+    report = report_gen.parse_artifacts(_spec())
     root = assemble_pbip(PROJECT, model, report, tmp_path)
     zip_path = zip_pbip(root, PROJECT)
 
@@ -179,8 +160,12 @@ def test_stock_index_assembles_to_flat_pbip(tmp_path):
     assert (sm / "definition.pbism").exists()
     assert (sm / "definition" / "database.tmdl").exists()
     assert (sm / "definition" / "tables" / "StockIndex.tmdl").exists()
-    page_dir = root / f"{PROJECT}.Report" / "definition" / "pages" / PROJECT
-    assert len(list((page_dir / "visuals").glob("*/visual.json"))) == 8
+    # The page folder is a generated Desktop-style id, so locate it rather than
+    # assuming the project name.
+    pages_dir = root / f"{PROJECT}.Report" / "definition" / "pages"
+    page_dirs = [d for d in pages_dir.iterdir() if d.is_dir()]
+    assert len(page_dirs) == 1
+    assert len(list((page_dirs[0] / "visuals").glob("*/visual.json"))) == 7
 
     with zipfile.ZipFile(zip_path) as zf:
         names = zf.namelist()

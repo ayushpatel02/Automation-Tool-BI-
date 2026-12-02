@@ -191,18 +191,10 @@ async def test_repair_loop_routes_review_missing_visual_to_report(
     tmp_path, sample_model, valid_report
 ):
     """A review 'visual.missing' error must reach the report repair prompt and converge."""
-    fixed = {
-        "report_json": {"$schema": "report"},
-        "pages": [{"page_id": "P1", "page_json": {"name": "P1"}, "visuals": [{
-            "visual_id": "t1",
-            "visual_json": {"$schema": _VC, "name": "t1", "visual": {
-                "visualType": "tableEx",
-                "query": {"queryState": {"Values": {"projections": [{"field": {
-                    "Column": {"Expression": {"SourceRef": {"Entity": "Sales"}},
-                               "Property": "Amount"}}}]}}},
-            }},
-        }]}],
-    }
+    fixed = {"pages": [{"name": "P1", "visuals": [{
+        "type": "tableEx", "title": "Detail",
+        "fields": {"Values": [{"table": "Sales", "name": "Amount", "kind": "column"}]},
+    }]}]}
     fake = ReviewThenRepairLLM(fixed)
     result = await self_test_and_repair(
         model=sample_model, report=valid_report, profile=_profile(), request="r",
@@ -217,18 +209,11 @@ async def test_repair_loop_uses_llm_for_unfixable_reference(
     tmp_path, sample_model, invalid_report
 ):
     """A bad field reference (LLM-fixable) is repaired by re-prompting the model."""
-    fixed_report = {
-        "report_json": {"$schema": "report"},
-        "pages": [{"page_id": "P1", "page_json": {"name": "P1"}, "visuals": [{
-            "visual_id": "v1",
-            "visual_json": {"$schema": _VC, "name": "v1", "visual": {
-                "visualType": "card",
-                "query": {"queryState": {"Values": {"projections": [{"field": {
-                    "Measure": {"Expression": {"SourceRef": {"Entity": "Sales"}},
-                                "Property": "Total Sales"}}}]}}},
-            }},
-        }]}],
-    }
+    fixed_report = {"pages": [{"name": "P1", "visuals": [{
+        "type": "card", "title": "Total Sales",
+        "fields": {"Values": [{"table": "Sales", "name": "Total Sales",
+                               "kind": "measure"}]},
+    }]}]}
     fake = FakeLLM(fixed_report)
     result = await self_test_and_repair(
         model=sample_model, report=invalid_report, profile=_profile(), request="r",

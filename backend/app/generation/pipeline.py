@@ -179,9 +179,8 @@ async def _regen_model(llm: LLMRouter, messages: list[dict]):
 
 
 async def _regen_report(llm: LLMRouter, messages: list[dict]):
-    # JSON mode, not structured output — see report.generate_report for why.
-    raw = await llm.complete_json(messages)
-    return report_gen.parse_artifacts(raw), raw
+    # Returns (artifacts, raw_spec); spec-validation errors are repaired inside.
+    return await report_gen.complete_spec(llm, messages)
 
 
 async def _retry_loop(

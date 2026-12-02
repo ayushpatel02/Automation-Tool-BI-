@@ -225,16 +225,16 @@ async def _llm_repair_model(
 
 
 async def _llm_repair_report(
-    llm: LLMRouter, model: SemanticModelArtifacts, request: str,
-    report: ReportArtifacts, errors: list[str],
+    llm: LLMRouter, model: SemanticModelArtifacts, request: str, errors: list[str],
 ) -> ReportArtifacts:
     from app.generation import report as report_gen
 
     base = report_gen.build_messages(model, request)
-    messages = report_gen.build_repair_messages(base, report.model_dump(), errors)
-    # JSON mode, not structured output — see report.generate_report for why.
-    raw = await llm.complete_json(messages)
-    return report_gen.parse_artifacts(raw)
+    # We hold translated artifacts, not the spec behind them, so state the problems
+    # rather than showing a "current spec" to edit.
+    messages = report_gen.build_feedback_messages(base, errors)
+    artifacts, _ = await report_gen.complete_spec(llm, messages)
+    return artifacts
 
 
 async def self_test_and_repair(
@@ -296,7 +296,7 @@ async def self_test_and_repair(
             if model_errs:
                 model = await _llm_repair_model(llm, profile, request, model, model_errs)
             if report_errs:
-                report = await _llm_repair_report(llm, model, request, report, report_errs)
+                report = await _llm_repair_report(llm, model, request, report_errs)
         except LLMError as exc:
             logger.warning("Self-test repair attempt %s failed: %s", attempt, exc)
             await emit({"stage": "self_test", "status": "repair_error", "message": str(exc)})

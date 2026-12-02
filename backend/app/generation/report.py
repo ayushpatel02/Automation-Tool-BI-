@@ -1,128 +1,24 @@
-"""Stage 2: generate the PBIR report from the validated semantic model + user request."""
+"""Stage 2: generate the report from the validated semantic model + user request.
+
+The model does not write PBIR. It emits a typed :class:`ReportSpec` — which pages, which
+visuals, which field in which role — and :mod:`app.generation.spec_to_pbir` translates
+that deterministically into PBIR. PBIR schemas are large, version-sensitive and full of
+properties whose absence breaks Power BI Desktop, which is exactly where a model produces
+files that look plausible and fail on open.
+"""
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
 
-from app.llm.router import LLMRouter
+from app.generation import visual_registry
+from app.generation.spec_to_pbir import spec_to_report
+from app.llm.router import LLMError, LLMRouter
 from app.schemas.generation import ReportArtifacts, SemanticModelArtifacts
+from app.schemas.report_spec import ReportSpec
 
 _PROMPTS = Path(__file__).parent / "prompts"
-
-_VISUAL_CONTAINER_SCHEMA = (
-    "https://developer.microsoft.com/json-schemas/fabric/item/report/"
-    "definition/visualContainer/2.13.0/schema.json"
-)
-
-# PBIR response envelope schema. NOTE: this is intentionally NOT used for structured-output
-# mode. `visual_json`/`page_json`/`report_json` are free-form, deeply-nested objects, and
-# Gemini's structured output (responseSchema) returns free-form objects EMPTY — which made
-# every generated visual come back with no visualType and no field bindings. PBIR is
-# generated in plain JSON mode instead (see `generate_report`). Kept for documentation.
-PBIR_RESPONSE_SCHEMA: dict = {
-    "type": "object",
-    "properties": {
-        "report_json": {"type": "object"},
-        "pages": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "page_id": {"type": "string"},
-                    "page_json": {"type": "object"},
-                    "visuals": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "visual_id": {"type": "string"},
-                                "visual_json": {"type": "object"},
-                            },
-                            "required": ["visual_id", "visual_json"],
-                        },
-                    },
-                },
-                "required": ["page_id", "page_json", "visuals"],
-            },
-        },
-    },
-    "required": ["report_json", "pages"],
-}
-
-def _column_projection(entity: str, prop: str, active: bool = False) -> dict:
-    p = {
-        "field": {
-            "Column": {
-                "Expression": {"SourceRef": {"Entity": entity}},
-                "Property": prop,
-            }
-        },
-        "queryRef": f"{entity}.{prop}",
-    }
-    if active:
-        p["active"] = True
-    return p
-
-
-_VISUAL_EXAMPLE = json.dumps(
-    {
-        "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/report/definition/visualContainer/2.13.0/schema.json",
-        "name": "550e8400-e29b-41d4-a716-446655440001",
-        "position": {"x": 20, "y": 60, "z": 0, "width": 580, "height": 340, "tabOrder": 1},
-        "visual": {
-            "visualType": "barChart",
-            "query": {
-                "queryState": {
-                    "Category": {
-                        "projections": [_column_projection("Products", "Category", active=True)]
-                    },
-                    "Y": {
-                        "projections": [
-                            {
-                                "field": {
-                                    "Measure": {
-                                        "Expression": {"SourceRef": {"Entity": "Sales"}},
-                                        "Property": "Total Sales",
-                                    }
-                                },
-                                "queryRef": "Sales.Total Sales",
-                                "active": True,
-                            }
-                        ]
-                    },
-                }
-            },
-        },
-    },
-    indent=2,
-)
-
-# A plain table ("tableEx") listing several raw columns. The columns all go under the
-# single "Values" role, in order. This is the shape to use when the user asks for "a table
-# listing X, Y, Z" — without this example the model tends to emit only charts.
-_TABLE_EXAMPLE = json.dumps(
-    {
-        "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/report/definition/visualContainer/2.13.0/schema.json",
-        "name": "550e8400-e29b-41d4-a716-446655440002",
-        "position": {"x": 20, "y": 60, "z": 0, "width": 1240, "height": 360, "tabOrder": 1},
-        "visual": {
-            "visualType": "tableEx",
-            "query": {
-                "queryState": {
-                    "Values": {
-                        "projections": [
-                            _column_projection("Stock", "Date", active=True),
-                            _column_projection("Stock", "Close"),
-                            _column_projection("Stock", "Volume"),
-                        ]
-                    }
-                }
-            },
-        },
-    },
-    indent=2,
-)
 
 
 def _load(name: str) -> str:
@@ -142,7 +38,7 @@ def semantic_model_summary(model: SemanticModelArtifacts) -> str:
     """A condensed listing of tables + measures the model may reference in visuals.
 
     Uses content-declared names (same as the cross-reference validator) so the names
-    we give the PBIR generator exactly match what validation will check against.
+    we give the report generator exactly match what validation will check against.
     """
     parts: list[str] = []
     for fname, content in model.tables.items():
@@ -166,14 +62,28 @@ def semantic_model_summary(model: SemanticModelArtifacts) -> str:
     return "\n".join(parts)
 
 
+def visual_type_catalogue() -> str:
+    """Render the registry for the prompt, so the roles offered never drift from code."""
+    lines: list[str] = []
+    for vtype in visual_registry.supported_types():
+        entry = visual_registry.get(vtype)
+        if entry is None:  # pragma: no cover - supported_types() comes from the registry
+            continue
+        detail = f"roles: {', '.join(entry.roles)}"
+        detail += f" | required: {', '.join(entry.required_roles)}"
+        if entry.measure_roles:
+            detail += f" | measure roles: {', '.join(entry.measure_roles)}"
+        lines.append(f"- {vtype} — {detail}")
+    return "\n".join(lines)
+
+
 def build_messages(model: SemanticModelArtifacts, user_request: str) -> list[dict]:
     system = (
-        _load("pbir_system.txt")
+        _load("report_spec_system.txt")
         .replace("{semantic_model_summary}", semantic_model_summary(model))
-        .replace("{visual_example}", _VISUAL_EXAMPLE)
-        .replace("{table_example}", _TABLE_EXAMPLE)
+        .replace("{visual_types}", visual_type_catalogue())
     )
-    user = f"REPORT REQUEST:\n{user_request}\n\nGenerate the PBIR report now."
+    user = f"REPORT REQUEST:\n{user_request}\n\nDescribe the report now."
     return [
         {"role": "system", "content": system},
         {"role": "user", "content": user},
@@ -183,88 +93,66 @@ def build_messages(model: SemanticModelArtifacts, user_request: str) -> list[dic
 def build_repair_messages(
     base_messages: list[dict], current: dict, errors: list[str]
 ) -> list[dict]:
-    repair = _load("pbir_repair.txt").format(
+    repair = _load("report_spec_repair.txt").format(
         error_list="\n".join(f"- {e}" for e in errors),
         current_content=json.dumps(current, indent=2),
     )
     return base_messages + [{"role": "user", "content": repair}]
 
 
-def _normalize_visual(vjson: dict) -> dict:
-    """Repair common shape variations so a visual carries `visual.visualType` + a query.
+def build_feedback_messages(base_messages: list[dict], errors: list[str]) -> list[dict]:
+    """Ask for a corrected spec from errors alone, when no current spec is available.
 
-    Even in JSON mode an LLM sometimes places ``visualType`` or ``query``/``queryState`` at
-    the top level of the visual instead of inside the nested ``visual`` object, or omits the
-    ``$schema``. Power BI Desktop silently drops a visual with no ``visual.visualType``, so we
-    move these into place and inject a default ``$schema`` rather than ship a broken visual.
+    The self-test holds translated artifacts rather than the spec that produced them, so
+    it cannot show a "current spec" to repair; it states the problems instead.
     """
-    if not isinstance(vjson, dict):
-        return vjson
-
-    visual = vjson.get("visual")
-    if not isinstance(visual, dict):
-        visual = {}
-
-    # visualType sometimes lands at the top level instead of under `visual`.
-    if not visual.get("visualType"):
-        for key in ("visualType", "type"):
-            if vjson.get(key):
-                visual["visualType"] = vjson.pop(key)
-                break
-
-    # query / queryState sometimes land at the top level too.
-    if "query" not in visual:
-        if isinstance(vjson.get("query"), dict):
-            visual["query"] = vjson.pop("query")
-        elif isinstance(vjson.get("queryState"), dict):
-            visual["query"] = {"queryState": vjson.pop("queryState")}
-
-    if visual:
-        vjson["visual"] = visual
-
-    # Match real Power BI output: each projection carries a nativeQueryRef (its property
-    # name), and the visual declares drillFilterOtherVisuals. Missing these leaves visuals
-    # under-specified vs a Desktop-authored report.
-    if isinstance(visual.get("query"), dict):
-        query_state = visual["query"].get("queryState")
-        if isinstance(query_state, dict):
-            for role in query_state.values():
-                if not isinstance(role, dict):
-                    continue
-                for proj in role.get("projections", []) or []:
-                    if not isinstance(proj, dict):
-                        continue
-                    field = proj.get("field", {}) if isinstance(proj.get("field"), dict) else {}
-                    for kind in ("Measure", "Column"):
-                        ref = field.get(kind)
-                        if isinstance(ref, dict) and ref.get("Property"):
-                            proj.setdefault("nativeQueryRef", ref["Property"])
-            visual.setdefault("drillFilterOtherVisuals", True)
-
-    vjson.setdefault("$schema", _VISUAL_CONTAINER_SCHEMA)
-    return vjson
+    feedback = (
+        "The report produced from your previous spec had these problems:\n"
+        + "\n".join(f"- {e}" for e in errors)
+        + "\n\nProduce a corrected spec that resolves them, in the same JSON shape."
+    )
+    return base_messages + [{"role": "user", "content": feedback}]
 
 
 def parse_artifacts(raw: dict) -> ReportArtifacts:
-    pages = raw.get("pages", []) or []
-    for page in pages:
-        if not isinstance(page, dict):
-            continue
-        for v in page.get("visuals", []) or []:
-            if isinstance(v, dict) and isinstance(v.get("visual_json"), dict):
-                v["visual_json"] = _normalize_visual(v["visual_json"])
-    return ReportArtifacts(
-        report_json=raw.get("report_json", {}),
-        pages=pages,
-    )
+    """Validate the model's spec and translate it into PBIR artifacts.
+
+    Raises :class:`LLMError` with the validation detail when the spec is unusable, so the
+    retry loop can feed the specific problem back as a repair prompt.
+    """
+    try:
+        spec = ReportSpec(**raw)
+    except Exception as exc:  # noqa: BLE001 - pydantic errors become repair feedback
+        raise LLMError(f"Report spec is invalid: {exc}") from exc
+    return spec_to_report(spec)
+
+
+async def complete_spec(
+    llm: LLMRouter, messages: list[dict], *, max_attempts: int = 3
+) -> tuple[ReportArtifacts, dict]:
+    """Ask for a spec and translate it, repairing spec-validation errors in place.
+
+    A spec that does not validate cannot be translated at all, so there are no artifacts
+    for the caller's own validate-and-retry loop to work on. Feed the validation detail
+    straight back instead; the caller's loop then only handles cross-reference errors.
+    """
+    last_error: LLMError | None = None
+    raw: dict = {}
+    for _ in range(max_attempts):
+        # JSON mode, not structured output: the spec is small but nested, and Gemini's
+        # responseSchema returns free-form objects empty.
+        raw = await llm.complete_json(messages)
+        try:
+            return parse_artifacts(raw), raw
+        except LLMError as exc:
+            last_error = exc
+            messages = build_repair_messages(messages, raw, [str(exc)])
+    raise last_error if last_error else LLMError("Report spec could not be generated")
 
 
 async def generate_report(
     llm: LLMRouter, model: SemanticModelArtifacts, user_request: str
 ) -> tuple[ReportArtifacts, dict, list[dict]]:
     messages = build_messages(model, user_request)
-    # PBIR is generated in JSON mode (NOT structured output): visual_json is free-form and
-    # Gemini's responseSchema returns free-form objects empty. The prompt + example carry the
-    # shape, and parse_artifacts() repairs common deviations.
-    raw = await llm.complete_json(messages)
-    return parse_artifacts(raw), raw, messages
+    artifacts, raw = await complete_spec(llm, messages)
+    return artifacts, raw, messages
