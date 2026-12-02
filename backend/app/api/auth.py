@@ -8,10 +8,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
+from app.config import get_settings
 from app.db import get_db
 from app.models import User
 from app.schemas.auth import (
     ForgotPasswordRequest,
+    ForgotPasswordResponse,
     LoginRequest,
     MessageResponse,
     RefreshRequest,
@@ -77,14 +79,20 @@ async def refresh(body: RefreshRequest) -> TokenResponse:
     )
 
 
-@router.post("/forgot-password", response_model=MessageResponse)
+@router.post("/forgot-password", response_model=ForgotPasswordResponse)
 async def forgot_password(
     body: ForgotPasswordRequest, db: AsyncSession = Depends(get_db)
-) -> MessageResponse:
-    # Always return the same response whether or not the email is registered, so the
-    # endpoint can't be used to discover which emails have accounts.
+) -> ForgotPasswordResponse:
+    # Always return the same message whether or not the email is registered, so the
+    # endpoint can't be used to discover which emails have accounts. Whether the server
+    # can send mail at all is deployment config, not account state, so reporting it
+    # leaks nothing — and without it the UI tells users to check an inbox that will
+    # never receive anything.
     await request_password_reset(db, body.email)
-    return MessageResponse(message=_GENERIC_RESET_MESSAGE)
+    return ForgotPasswordResponse(
+        message=_GENERIC_RESET_MESSAGE,
+        email_configured=bool(get_settings().smtp_host),
+    )
 
 
 @router.post("/reset-password", response_model=MessageResponse)

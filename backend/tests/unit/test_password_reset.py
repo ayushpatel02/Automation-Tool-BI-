@@ -82,6 +82,37 @@ async def test_forgot_password_is_non_enumerating(client, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_forgot_password_reports_whether_the_server_can_send_mail(
+    client, monkeypatch
+):
+    """The UI needs this to stop telling users to check an inbox nothing can reach.
+
+    It must reflect SERVER config only — identical for a registered and an unknown
+    email — or it would leak account existence.
+    """
+    _capture_reset_email(monkeypatch)
+    await _register(client, "flag@b.com")
+
+    # Default test config has no SMTP host, so nothing can be emailed.
+    off = await client.post("/auth/forgot-password", json={"email": "flag@b.com"})
+    assert off.json()["email_configured"] is False
+    unknown_off = await client.post(
+        "/auth/forgot-password", json={"email": "nobody@b.com"}
+    )
+    assert unknown_off.json() == off.json()
+
+    from app.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "smtp_host", "smtp.example.com")
+    on = await client.post("/auth/forgot-password", json={"email": "flag@b.com"})
+    assert on.json()["email_configured"] is True
+    unknown_on = await client.post(
+        "/auth/forgot-password", json={"email": "nobody@b.com"}
+    )
+    assert unknown_on.json() == on.json()
+
+
+@pytest.mark.asyncio
 async def test_reset_password_happy_path(client, monkeypatch):
     captured = _capture_reset_email(monkeypatch)
     await _register(client, "reset@b.com", "oldpassword1")

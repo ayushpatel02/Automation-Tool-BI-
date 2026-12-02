@@ -24,7 +24,7 @@ if token_from_url:
 
 
 def _start_over() -> None:
-    for key in ("reset_email_sent", "reset_email", "reset_complete"):
+    for key in ("reset_email_sent", "reset_email", "reset_complete", "reset_emailable"):
         st.session_state.pop(key, None)
     st.query_params.clear()  # drop any (now-consumed) token from the URL
 
@@ -50,9 +50,10 @@ if not st.session_state.get("reset_email_sent"):
             st.error("Please enter your email address.")
         else:
             try:
-                ApiClient().forgot_password(email.strip())
+                resp = ApiClient().forgot_password(email.strip()) or {}
                 st.session_state["reset_email_sent"] = True
                 st.session_state["reset_email"] = email.strip()
+                st.session_state["reset_emailable"] = resp.get("email_configured", True)
                 st.rerun()
             except ApiError as exc:
                 st.error(f"Could not send reset email: {exc}")
@@ -62,10 +63,21 @@ if not st.session_state.get("reset_email_sent"):
 # --- Step 2: enter the code + new password (revealed after sending) ---------
 if not token_from_url:
     sent_to = st.session_state.get("reset_email", "your email")
-    st.success(
-        f"If an account exists for **{sent_to}**, a reset code has been sent. "
-        "Check your inbox (and spam folder), then paste the code below."
-    )
+    if st.session_state.get("reset_emailable", True):
+        st.success(
+            f"If an account exists for **{sent_to}**, a reset code has been sent. "
+            "Check your inbox (and spam folder), then paste the code below."
+        )
+    else:
+        # No SMTP server configured: the code went to the backend log, not an inbox.
+        st.warning(
+            "This server has no email sending configured, so nothing was emailed. "
+            "If an account exists for "
+            f"**{sent_to}**, the reset code was printed in the **backend terminal** "
+            "(the window running uvicorn), after "
+            "`SMTP not configured ... was not sent`. Copy the code from there and "
+            "paste it below."
+        )
 st.caption("Enter the reset code and choose a new password.")
 
 with st.form("reset_form"):

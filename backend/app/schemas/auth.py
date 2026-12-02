@@ -38,6 +38,19 @@ class MessageResponse(BaseModel):
     message: str
 
 
+class ForgotPasswordResponse(BaseModel):
+    """Reset-request outcome.
+
+    ``message`` is deliberately identical whether or not the email is registered.
+    ``email_configured`` reports whether the SERVER can send mail at all — that is
+    deployment configuration, not account state, so it reveals nothing about the user
+    while letting the UI stop telling them to check an inbox no mail will reach.
+    """
+
+    message: str
+    email_configured: bool
+
+
 class UserResponse(BaseModel):
     id: str
     email: EmailStr

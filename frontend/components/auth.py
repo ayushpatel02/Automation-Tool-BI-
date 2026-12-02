@@ -92,15 +92,29 @@ def ensure_authenticated() -> ApiClient:
                 else:
                     client = ApiClient()
                     try:
-                        resp = client.forgot_password(email_f.strip())
-                        st.success(
-                            (resp or {}).get("message")
-                            or "If an account exists, a reset link has been sent."
-                        )
-                        st.caption(
-                            "Check your inbox for the link. Have a reset code already? "
-                            "Open the **Reset Password** page from the sidebar."
-                        )
+                        resp = client.forgot_password(email_f.strip()) or {}
+                        if resp.get("email_configured", True):
+                            st.success(
+                                resp.get("message")
+                                or "If an account exists, a reset link has been sent."
+                            )
+                            st.caption(
+                                "Check your inbox for the link. Have a reset code "
+                                "already? Open the **Reset Password** page from the "
+                                "sidebar."
+                            )
+                        else:
+                            # No SMTP server configured, so nothing was emailed — the
+                            # reset link and code went to the backend console instead.
+                            # Still phrased so it doesn't reveal whether the account
+                            # exists.
+                            st.warning(
+                                "This server has no email sending configured, so "
+                                "nothing was emailed. If an account exists for that "
+                                "address, the reset code was printed in the **backend "
+                                "terminal** (the window running uvicorn) — copy it "
+                                "from there and open the **Reset Password** page."
+                            )
                     except ApiError as exc:
                         st.error(f"Could not start password reset: {exc}")
 
