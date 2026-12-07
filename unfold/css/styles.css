@@ -180,6 +180,32 @@ a  { color: var(--accent); }
   border: 0;
 }
 
+/* A skip link that stays 1×1 when focused gives a keyboard user an invisible
+   focus ring and nowhere to look. On focus it becomes a real, full-size
+   control over the header. */
+.visually-hidden:focus,
+.visually-hidden:focus-visible {
+  position: fixed !important;
+  top: calc(env(safe-area-inset-top, 0px) + 8px);
+  left: 8px;
+  width: auto; height: auto;
+  min-height: 44px;
+  margin: 0;
+  padding: 10px 18px;
+  display: inline-flex;
+  align-items: center;
+  overflow: visible;
+  clip: auto;
+  clip-path: none;
+  background: var(--accent);
+  color: var(--on-accent);
+  border-radius: 12px;
+  font-weight: 600;
+  text-decoration: none;
+  box-shadow: var(--shadow-2, 0 6px 20px rgba(0, 0, 0, 0.18));
+  z-index: 70;
+}
+
 /* --------------------------------------------------------- app shell */
 
 #app {

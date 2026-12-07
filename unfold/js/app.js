@@ -392,7 +392,7 @@ function registerServiceWorker() {
   // offline precaching, so this is a silent no-op rather than an error.
   if (window.location.protocol === 'file:') return;
 
-  window.addEventListener('load', async () => {
+  const register = async () => {
     try {
       const reg = await navigator.serviceWorker.register('sw.js', { scope: './' });
 
@@ -417,7 +417,15 @@ function registerServiceWorker() {
     } catch (err) {
       console.warn('Service worker registration failed', err);
     }
-  });
+  };
+
+  // Registration is deferred past `load` so it never competes with the first
+  // paint — but boot awaits IndexedDB, so `load` may already have fired by the
+  // time we get here. Waiting for an event that is in the past would mean the
+  // worker was never registered and the app was never actually offline-capable,
+  // precisely on the slow first boot that needs it most.
+  if (document.readyState === 'complete') register();
+  else window.addEventListener('load', register, { once: true });
 }
 
 /* ------------------------------------------------------------------ boot */

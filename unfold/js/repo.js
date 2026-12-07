@@ -1010,8 +1010,18 @@ export const data = {
     if (!check.ok) throw new ValidationError(check.errors.join('\n'));
 
     const d = payload.data;
+
+    // The system categories (Transfer, Uncategorised) must exist after any
+    // import, because transfer semantics are keyed on their fixed ids. A
+    // backup normally carries them already: keep those records exactly as
+    // they are so a round trip changes nothing, and mint only the ones the
+    // backup is missing.
+    const systemFromPayload = (d.categories || [])
+      .filter((c) => SYSTEM_CATEGORY_IDS.includes(c.id))
+      .map((c) => ({ ...c, isSystem: true, parentId: null, isArchived: false }));
+    const presentSystemIds = new Set(systemFromPayload.map((c) => c.id));
     const ensureSystemCats = SEED_CATEGORIES
-      .filter((c) => c.isSystem)
+      .filter((c) => c.isSystem && !presentSystemIds.has(c.id))
       .map((c) => stamp({ ...c, parentId: null, isArchived: false }, { isNew: true }));
 
     // Repair references flagged as warnings so no record is orphaned.
@@ -1051,7 +1061,7 @@ export const data = {
         const os = tx.objectStore(store);
         for (const row of rows) os.put(row);
       };
-      write(STORES.categories, [...ensureSystemCats, ...categoriesIn]);
+      write(STORES.categories, [...ensureSystemCats, ...systemFromPayload, ...categoriesIn]);
       write(STORES.paymentMethods, [...(d.paymentMethods || []), ...extraMethods]);
       write(STORES.transactions, transactions);
       write(STORES.budgets, d.budgets || []);
