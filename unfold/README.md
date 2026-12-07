@@ -56,8 +56,9 @@ It is plain HTML, CSS and ES modules. **There is no build step.** You need a
 static file server only because ES modules and service workers do not load
 from `file://`.
 
+From the folder that holds `index.html`:
+
 ```bash
-cd unfold
 python3 -m http.server 8080
 ```
 
