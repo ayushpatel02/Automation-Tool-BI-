@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en-IN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Unfold — budget &amp; spending</title>
+<meta name="description" content="Offline-first personal budgeting. Log daily spending in seconds and see every budget envelope move as you do.">
+
+<!-- Everything below is local. No CDN, no font host, no analytics: the page
+     makes zero network requests to any external origin, ever. -->
+<link rel="stylesheet" href="css/styles.css">
+<link rel="manifest" href="manifest.webmanifest">
+
+<meta name="theme-color" content="#F7F4EF">
+<meta name="color-scheme" content="light dark">
+
+<!-- iOS ignores the manifest icons for the Home Screen; it uses this. -->
+<link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Unfold">
+<meta name="mobile-web-app-capable" content="yes">
+
+<link rel="icon" href="icons/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="icons/icon-32.png" sizes="32x32" type="image/png">
+
+<script>
+  /* Set the theme before first paint so there is no light flash on a dark
+     device. This is the only thing localStorage is used for — small UI state,
+     never transactional data (that lives in IndexedDB). */
+  (function () {
+    try {
+      var pref = localStorage.getItem('unfold.theme') || 'system';
+      var dark = pref === 'dark'
+        || (pref === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+      document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+      var meta = document.querySelector('meta[name="theme-color"]');
+      if (meta) meta.setAttribute('content', dark ? '#14130F' : '#F7F4EF');
+    } catch (e) { /* private mode: fall back to the light default */ }
+  })();
+</script>
+</head>
+
+<body>
+
+<a href="#main" class="visually-hidden">Skip to content</a>
+
+<div id="app">
+  <header class="app-header">
+    <div class="app-header__inner" id="header-inner"></div>
+  </header>
+
+  <main class="app-main" id="main" tabindex="-1">
+    <div class="center-pad">
+      <span class="spinner" style="display:inline-block"></span>
+      <p class="text-sm" style="margin-top:12px">Opening your data…</p>
+    </div>
+  </main>
+
+  <nav class="app-nav" aria-label="Main">
+    <div class="app-nav__inner" id="nav-inner"></div>
+  </nav>
+</div>
+
+<button type="button" class="fab" id="fab" hidden>
+  <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor"
+       stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+  <span>Add</span>
+</button>
+
+<!-- Shown only if IndexedDB cannot be opened at all. -->
+<div id="boot-error" class="center-pad" hidden style="max-width:520px;margin:48px auto;text-align:left">
+  <h1 style="margin-bottom:12px">Unfold could not open its storage</h1>
+  <p class="text-sm">This app keeps everything in your browser's own database. That is unavailable right now — most often because the browser is in private mode, or site data is blocked for this page.</p>
+  <p class="text-sm">Try opening it in a normal window, or allow site data for this address.</p>
+  <pre id="boot-error-detail" style="white-space:pre-wrap;font-size:0.76rem;background:#eee;padding:12px;border-radius:8px;margin-top:12px"></pre>
+</div>
+
+<noscript>
+  <div class="center-pad" style="max-width:520px;margin:48px auto">
+    <h1>Unfold needs JavaScript</h1>
+    <p>The whole app runs on your device — there is no server to render pages for you, which is also why it works with the network switched off.</p>
+  </div>
+</noscript>
+
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

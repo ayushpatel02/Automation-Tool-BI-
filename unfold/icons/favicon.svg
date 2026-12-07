@@ -1,0 +1,18 @@
+<svg viewBox="0 0 128 128" width="128" height="128" role="img"
+  aria-label="Unfold" xmlns="http://www.w3.org/2000/svg">
+  <title>Unfold</title>
+  <rect width="128" height="128" rx="30" fill="#1F6F54"/>
+  <g transform="translate(0 0) scale(1)">
+    <!-- the U -->
+    <path d="M36 32v38a28 28 0 0 0 56 0V32"
+      fill="none" stroke="#F7F4EF" stroke-width="13" stroke-linecap="round"/>
+    <!-- its top edge, folded open -->
+    <path d="M36 30 64 46l28-16"
+      fill="none" stroke="#9EC6B4" stroke-width="9.5"
+      stroke-linecap="round" stroke-linejoin="round"/>
+    <!-- the budget, shared out -->
+    <rect x="50" y="68" width="8" height="9" rx="4" fill="#F7F4EF"/>
+    <rect x="60" y="62" width="8" height="15" rx="4" fill="#F7F4EF"/>
+    <rect x="70" y="56" width="8" height="21" rx="4" fill="#F7F4EF"/>
+  </g>
+</svg>
